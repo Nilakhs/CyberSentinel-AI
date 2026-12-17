@@ -488,7 +488,7 @@ export default function ModelComparisonChart({ results, summary }) {
                   <span className="rounded border border-red-500/50 bg-red-500/20 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-red-200">
                     DIAGNOSED DEFECT · NOT ACTUAL PERFORMANCE
                   </span>
-                  <span className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+                  <span className="max-w-full break-all rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
                     {trapComparison.source_file || 'results/model_comparison.csv'}
                   </span>
                 </div>

@@ -35,11 +35,11 @@ export default function TerminalPanel({
   };
 
   return (
-    <div className="flex flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#080c16]">
+    <div className="soc-panel flex flex-col overflow-hidden bg-[#060a12]">
       {/* Terminal Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#0d1322] px-3.5 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 bg-[#0b111e] px-3.5 py-2.5">
         <div className="flex items-center gap-2">
-          <Terminal className="h-4 w-4 text-emerald-400" />
+          <Terminal className="h-4 w-4 text-sky-400" />
           <span className="text-xs font-semibold tracking-wide text-slate-200">{title}</span>
           {sourceTag && (
             <span className="rounded border border-slate-700 bg-slate-800/80 px-2 py-0.5 font-mono text-[10px] text-slate-300">
@@ -57,7 +57,7 @@ export default function TerminalPanel({
             onClick={() => setAutoScroll((prev) => !prev)}
             className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
               autoScroll
-                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                ? 'border-sky-500/35 bg-sky-500/10 text-sky-300'
                 : 'border-slate-700 bg-slate-800/70 text-slate-400 hover:text-slate-200'
             }`}
             title="Toggle automatic scroll to latest alert line"
@@ -95,7 +95,7 @@ export default function TerminalPanel({
       {/* Terminal Body */}
       <div
         ref={scrollRef}
-        className={`${heightClass} overflow-y-auto px-3.5 py-2.5 font-mono text-xs leading-relaxed`}
+        className={`${heightClass} overflow-y-auto bg-[#05080f] px-3.5 py-2.5 font-mono text-xs leading-relaxed`}
       >
         {normalizedLines.length === 0 ? (
           <div className="flex h-full items-center justify-center text-slate-500">
@@ -103,12 +103,15 @@ export default function TerminalPanel({
           </div>
         ) : (
           <div className="space-y-0.5">
-            {normalizedLines.map((line) => {
+            {normalizedLines.map((line, index) => {
               const isAlert = line.text.includes('[ALERT]');
+              const isLatest = index >= normalizedLines.length - 3;
               return (
                 <div
                   key={line.id}
                   className={`whitespace-pre rounded px-1.5 py-0.5 ${
+                    isLatest ? 'animate-line-arrive' : ''
+                  } ${
                     isAlert
                       ? 'text-slate-200 hover:bg-slate-800/50'
                       : 'text-slate-400 hover:bg-slate-800/40'

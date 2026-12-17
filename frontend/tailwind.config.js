@@ -6,10 +6,11 @@ export default {
     extend: {
       colors: {
         soc: {
-          bg: '#070b14',
-          surface: '#0d1322',
-          elevated: '#111827',
+          bg: '#060a12',
+          surface: '#0b111e',
+          elevated: '#101829',
           border: '#1e293b',
+          cyan: '#38bdf8',
           normal: '#10b981',
           malicious: '#ef4444',
           warning: '#f59e0b',

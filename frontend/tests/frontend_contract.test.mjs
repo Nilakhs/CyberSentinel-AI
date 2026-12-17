@@ -56,6 +56,8 @@ test('all 4 primary pages and required components exist and have default exports
     'components/HonestLimitsPanel.jsx',
     'components/TriageCard.jsx',
     'components/AuditLogTable.jsx',
+    'components/SocBackground.jsx',
+    'components/DemoGuideDrawer.jsx',
   ];
   for (const rel of requiredFiles) {
     const full = path.join(SRC_DIR, rel);
