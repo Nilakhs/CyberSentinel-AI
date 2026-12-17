@@ -26,7 +26,9 @@ from app.services.live_service import live_service
 
 
 def test_v2_bridge_loads_v5_bundle_and_paths():
-    assert REPO_ROOT.name == "Network_Intrusion_AISD"
+    assert REPO_ROOT.is_dir()
+    assert (REPO_ROOT / "backend").is_dir()
+    assert (REPO_ROOT / "cybersentinel_code" / "v2").is_dir()
     assert V2_DIR.is_dir()
     assert DATA_FLOWS_DIR.is_dir()
 
