@@ -93,7 +93,7 @@ class LiveStreamService:
                 delta_s = 0.02
             clamped = max(0.02, min(1.0, delta_s))
             return clamped / speed
-        return 1.0 / max(flows_per_sec, 0.1)
+        return (1.0 / max(flows_per_sec, 0.1)) / speed
 
     async def start_simulated_live(self, req: LiveStartRequest) -> LiveStatusResponse:
         async with self._lock:

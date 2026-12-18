@@ -244,6 +244,7 @@ class InvestigateResponse(BaseModel):
     mock_block_rule: str
     tool_trace: list[dict[str, Any]]
     status: str = "pending_approval"
+    fallback_reason: Optional[str] = None
 
 
 class DecisionRequest(BaseModel):

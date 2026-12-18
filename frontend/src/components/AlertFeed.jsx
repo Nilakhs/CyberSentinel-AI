@@ -121,17 +121,17 @@ export default function AlertFeed({
             )}
           </div>
         ) : (
-          <table className="w-full border-collapse text-left text-xs">
-            <thead className="sticky top-0 z-10 border-b border-slate-800 bg-[#101829]/95 text-[11px] uppercase tracking-wider text-slate-400 backdrop-blur-sm">
+          <table className="w-full border-collapse text-left text-[11px]">
+            <thead className="sticky top-0 z-10 border-b border-slate-800 bg-[#101829]/95 text-[10px] uppercase tracking-wider text-slate-400 backdrop-blur-sm">
               <tr>
-                <th className="px-3.5 py-2.5 font-medium">Time</th>
-                <th className="px-3.5 py-2.5 font-medium">Attacker IP</th>
-                <th className="px-3.5 py-2.5 font-medium">Victim : Port</th>
-                <th className="px-3.5 py-2.5 font-medium">Label</th>
-                <th className="px-3.5 py-2.5 text-right font-medium">Conf</th>
-                <th className="px-3.5 py-2.5 text-right font-medium">Predict</th>
-                <th className="px-3.5 py-2.5 text-right font-medium">Delay</th>
-                <th className="px-3.5 py-2.5 text-right font-medium">Action</th>
+                <th className="py-2 pl-3 pr-1.5 font-medium">Time</th>
+                <th className="px-1.5 py-2 font-medium">Attacker</th>
+                <th className="px-1.5 py-2 font-medium">Target:Port</th>
+                <th className="px-1.5 py-2 font-medium">Class</th>
+                <th className="px-1.5 py-2 text-right font-medium">Conf</th>
+                <th className="px-1.5 py-2 text-right font-medium">Pred</th>
+                <th className="px-1.5 py-2 text-right font-medium">Delay</th>
+                <th className="py-2 pl-1.5 pr-3 text-right font-medium">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/70">
@@ -150,17 +150,17 @@ export default function AlertFeed({
                       isFresh ? 'animate-alert-arrive' : ''
                     }`}
                   >
-                    <td className="whitespace-nowrap px-3.5 py-2.5 font-mono tabular-nums text-slate-300">
+                    <td className="whitespace-nowrap py-2 pl-3 pr-1.5 font-mono tabular-nums text-slate-300">
                       {a.time}
                     </td>
-                    <td className="whitespace-nowrap px-3.5 py-2.5 font-mono font-medium text-slate-100">
+                    <td className="whitespace-nowrap px-1.5 py-2 font-mono font-medium text-slate-100">
                       {a.attacker_ip}
                     </td>
-                    <td className="whitespace-nowrap px-3.5 py-2.5 font-mono tabular-nums text-slate-300">
+                    <td className="whitespace-nowrap px-1.5 py-2 font-mono tabular-nums text-slate-300">
                       {a.victim_ip}:{a.dst_port}
                     </td>
-                    <td className="whitespace-nowrap px-3.5 py-2.5">
-                      <div className="flex items-center gap-1.5">
+                    <td className="whitespace-nowrap px-1.5 py-2">
+                      <div className="flex items-center gap-1">
                         <AttackBadge label={a.label} size="xs" />
                         {item.rule_fired && (
                           <span
@@ -172,22 +172,22 @@ export default function AlertFeed({
                         )}
                       </div>
                     </td>
-                    <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-mono tabular-nums text-slate-200">
+                    <td className="whitespace-nowrap px-1.5 py-2 text-right font-mono tabular-nums text-slate-200">
                       {confPct}
                     </td>
-                    <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-mono tabular-nums text-slate-400">
+                    <td className="whitespace-nowrap px-1.5 py-2 text-right font-mono tabular-nums text-slate-400">
                       {predictMs}
                     </td>
-                    <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-mono tabular-nums text-slate-400">
+                    <td className="whitespace-nowrap px-1.5 py-2 text-right font-mono tabular-nums text-slate-400">
                       {delayS}
                     </td>
-                    <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
+                    <td className="whitespace-nowrap py-2 pl-1.5 pr-3 text-right">
                       <button
                         type="button"
                         onClick={() => handleInvestigate(item)}
-                        className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-300 transition-colors hover:border-sky-400/50 hover:bg-sky-500/20"
+                        className="inline-flex items-center gap-0.5 rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-1 text-[10px] font-medium text-sky-300 transition-colors hover:border-sky-400/50 hover:bg-sky-500/20"
                       >
-                        <span>Investigate</span>
+                        <span>Triage</span>
                         <ArrowUpRight className="h-3 w-3" />
                       </button>
                     </td>

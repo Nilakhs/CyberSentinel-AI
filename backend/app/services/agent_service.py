@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from datetime import datetime, timezone
 import json
+import logging
 import os
 from pathlib import Path
 import threading
@@ -30,6 +31,7 @@ from app.services.agent_tools import (
 )
 
 DEFAULT_AUDIT_LOG_PATH = BACKEND_ROOT / "data" / "triage_audit.jsonl"
+logger = logging.getLogger(__name__)
 
 GUARDRAILS = [
     "No destructive or real host/firewall actions (mock block-rule logged only)",
@@ -151,9 +153,18 @@ def _resolve_llm_runtime() -> tuple[bool, str, str]:
     return False, "deterministic_fallback", ""
 
 
-def _build_mock_block_rule(attacker_ip: str, has_attack_evidence: bool) -> str:
+def _build_mock_block_rule(
+    attacker_ip: str,
+    has_attack_evidence: bool,
+    benign_observed: bool = False,
+) -> str:
     if has_attack_evidence and attacker_ip:
         return f"iptables -A INPUT -s {attacker_ip} -j DROP  # MOCK ONLY (NOT EXECUTED)"
+    if benign_observed:
+        return (
+            f"# NO BLOCK RULE RECOMMENDED — NORMAL/BENIGN TRAFFIC ONLY FOR {attacker_ip or 'UNKNOWN'} "
+            "(MOCK ONLY, NOT EXECUTED)"
+        )
     return (
         f"# NO BLOCK RULE RECOMMENDED — INSUFFICIENT DATA FOR {attacker_ip or 'UNKNOWN'} "
         "(MOCK ONLY, NOT EXECUTED)"
@@ -254,6 +265,36 @@ class AgentService:
         flows_out: dict[str, Any],
         explain_out: dict[str, Any],
     ) -> dict[str, Any]:
+        normal_observed = int(
+            flows_out.get("normal_flows_observed") or inc_out.get("normal_flows_observed") or 0
+        )
+        if (
+            resolved_label == "normal"
+            and not inc_out.get("found")
+            and flows_out.get("matched", 0) == 0
+        ):
+            ports_preview = ", ".join(str(p) for p in (flows_out.get("sample_ports") or [])[:5]) or "n/a"
+            return {
+                "label": "normal",
+                "severity": "low",
+                "severity_validated": True,
+                "summary": (
+                    f"Benign baseline traffic: {normal_observed} normal flow(s) observed for "
+                    f"{attacker_ip} (sample ports: {ports_preview}) with zero malicious attack matches."
+                ),
+                "why_it_fired": (
+                    f"No intrusion alert or behavioural rule triggered for {attacker_ip}; "
+                    f"observed telemetry matches benign/normal baseline traffic."
+                ),
+                "recommended_action": (
+                    "No containment or firewall action required. Continue passive monitoring "
+                    "and dismiss this triage entry."
+                ),
+                "mock_block_rule": _build_mock_block_rule(
+                    attacker_ip, has_attack_evidence=False, benign_observed=True
+                ),
+            }
+
         has_tool_evidence = bool(
             inc_out.get("found")
             or flows_out.get("matched", 0) > 0
@@ -285,9 +326,13 @@ class AgentService:
         confidence = (alert_dict or {}).get("confidence")
         if confidence is None:
             confidence = explain_out.get("confidence")
+        first_flow = (flows_out.get("flows") or [{}])[0]
         dst_port = (alert_dict or {}).get("dst_port")
-        victim_ip = (alert_dict or {}).get("victim_ip")
+        if dst_port is None:
+            dst_port = first_flow.get("dst_port")
+        victim_ip = (alert_dict or {}).get("victim_ip") or first_flow.get("dst_ip")
 
+        is_attack_label = resolved_label in VALID_ATTACK_LABELS
         flow_count = int(inc_out.get("flows") or flows_out.get("matched") or (1 if alert_dict else 0))
         distinct_ports = int(inc_out.get("distinct_ports") or len(flows_out.get("sample_ports") or []))
         victims = int(inc_out.get("victims") or (1 if victim_ip else 0))
@@ -305,7 +350,7 @@ class AgentService:
         if has_alert_only:
             conf_txt = f"{float(confidence):.3f}" if confidence is not None else "n/a"
             port_txt = f":{dst_port}" if dst_port is not None else ""
-            target_txt = f"{victim_ip}{port_txt}" if victim_ip else f"port {dst_port}"
+            target_txt = f"{victim_ip}{port_txt}" if victim_ip else (f"port {dst_port}" if dst_port is not None else "target host")
             return {
                 "label": resolved_label,
                 "severity": severity,
@@ -324,13 +369,17 @@ class AgentService:
                     f"Review {attacker_ip} traffic toward {target_txt} and hold blocking until "
                     "additional flow telemetry confirms persistent activity (HITL approval required)."
                 ),
-                "mock_block_rule": _build_mock_block_rule(attacker_ip, has_attack_evidence=True),
+                "mock_block_rule": _build_mock_block_rule(
+                    attacker_ip, has_attack_evidence=is_attack_label
+                ),
             }
 
         # Grounded synthesis from actual tool outputs
         inc_source = inc_out.get("data_source", "dataset_reference")
         sample_ports = flows_out.get("sample_ports") or []
-        ports_preview = ", ".join(str(p) for p in sample_ports[:5]) if sample_ports else str(dst_port or "n/a")
+        ports_preview = ", ".join(str(p) for p in sample_ports[:5]) if sample_ports else (
+            str(dst_port) if dst_port is not None else "n/a"
+        )
         target_clause = f" targeting {victim_ip}" if victim_ip else ""
 
         if inc_out.get("found"):
@@ -362,11 +411,21 @@ class AgentService:
         else:
             reasons.append("No 22-feature vector stored for this flow; grounded in incident/flow summary")
 
+        ml_label = str(explain_out.get("ml_label") or resolved_label)
         if confidence is not None:
-            reasons.append(f"XGBoost confidence {float(confidence):.3f} (label={resolved_label})")
+            if rule_fired and ml_label and ml_label != resolved_label:
+                reasons.append(
+                    f"XGBoost base model predicted '{ml_label}' (confidence {float(confidence):.3f}); "
+                    f"hybrid rule overrode final label to '{resolved_label}'"
+                )
+            else:
+                reasons.append(f"XGBoost predicted '{ml_label}' with confidence {float(confidence):.3f}")
 
         why_it_fired = ". ".join(reasons) + "."
 
+        port_clause = (
+            f"port {dst_port}" if dst_port is not None else f"observed port(s) ({ports_preview})"
+        )
         action_by_label = {
             "synflood": (
                 f"Stage mock ingress rate-limit / SYN-drop rule for {attacker_ip} on labnet, "
@@ -381,15 +440,15 @@ class AgentService:
                 f"{distinct_ports} port(s) (sample: {ports_preview}) and inspect exposed services."
             ),
             "bruteforce": (
-                f"Inspect authentication logs on {victim_ip or 'victim host'} port {dst_port or 22}, "
+                f"Inspect authentication logs on {victim_ip or 'victim host'} {port_clause}, "
                 f"stage mock drop rule for {attacker_ip}, and confirm account lockout policies."
             ),
             "slowloris": (
                 f"Inspect HTTP connection-timeout / keepalive limits on {victim_ip or 'web server'} "
-                f"port {dst_port or 80} and stage mock block rule for {attacker_ip}."
+                f"{port_clause} and stage mock block rule for {attacker_ip}."
             ),
             "webattack": (
-                f"Inspect HTTP access/payload logs on {victim_ip or 'web server'} port {dst_port or 80} "
+                f"Inspect HTTP access/payload logs on {victim_ip or 'web server'} {port_clause} "
                 f"for requests from {attacker_ip} and stage mock drop rule pending review."
             ),
         }
@@ -405,7 +464,9 @@ class AgentService:
             "summary": summary,
             "why_it_fired": why_it_fired,
             "recommended_action": recommended_action,
-            "mock_block_rule": _build_mock_block_rule(attacker_ip, has_attack_evidence=True),
+            "mock_block_rule": _build_mock_block_rule(
+                attacker_ip, has_attack_evidence=is_attack_label
+            ),
         }
 
     async def _synthesize_with_llm(
@@ -509,6 +570,12 @@ class AgentService:
         if req.flow_id:
             ctx = runtime_state.get_flow_context(req.flow_id) or get_sample_flow_context(req.flow_id)
 
+        source_hint = (
+            ctx.get("source")
+            if ctx and ctx.get("source") in {"simulation", "simulated_live", "live_vm"}
+            else None
+        )
+
         alert_dict: Optional[dict[str, Any]] = (
             req.alert.model_dump() if req.alert is not None else (dict(ctx["alert"]) if ctx and ctx.get("alert") else None)
         )
@@ -517,18 +584,18 @@ class AgentService:
             raise ValueError("Could not resolve attacker_ip from request or flow_id.")
 
         # Step 1: get_incident(attacker_ip)
-        inc_out = get_incident(attacker_ip)
+        inc_out = get_incident(attacker_ip, source=source_hint)
 
         # Step 2: query_flows(...)
         label_hint = (alert_dict or {}).get("label")
         flows_in: dict[str, Any] = {"src_ip": attacker_ip, "limit": 5}
         if label_hint:
             flows_in["label"] = label_hint
-        flows_out = query_flows(**flows_in)
+        flows_out = query_flows(**flows_in, source=source_hint)
         if flows_out.get("matched", 0) == 0 and label_hint:
             # Retry without label filter so other runtime/dataset flows for this IP are not missed.
             flows_in = {"src_ip": attacker_ip, "limit": 5}
-            flows_out = query_flows(**flows_in)
+            flows_out = query_flows(**flows_in, source=source_hint)
 
         # If alert_dict was missing, attempt to enrich from first matched flow.
         matched_flows = flows_out.get("flows") or []
@@ -551,12 +618,18 @@ class AgentService:
             {"tool": "explain_flow", "input": explain_in, "output": explain_out},
         ]
 
+        inferred_benign = (
+            not inc_out.get("found")
+            and flows_out.get("matched", 0) == 0
+            and int(flows_out.get("normal_flows_observed") or inc_out.get("normal_flows_observed") or 0) > 0
+            and alert_dict is None
+        )
         resolved_label = str(
             (alert_dict or {}).get("label")
             or explain_out.get("ml_label")
             or (matched_flows[0].get("label") if matched_flows else "")
             or (inc_out.get("attacks", "").split(",")[0] if inc_out.get("attacks") else "")
-            or "unknown"
+            or ("normal" if inferred_benign else "unknown")
         ).strip().lower()
 
         deterministic = self._deterministic_triage(
@@ -583,7 +656,8 @@ class AgentService:
         )
 
         llm_enabled, llm_provider, api_key = _resolve_llm_runtime()
-        if llm_enabled and has_tool_evidence:
+        fallback_reason: Optional[str] = None
+        if llm_enabled and has_tool_evidence and deterministic["label"] not in {"normal", "unknown"}:
             try:
                 llm_payload = {
                     "attacker_ip": attacker_ip,
@@ -609,8 +683,17 @@ class AgentService:
                 why_it_fired = str(llm_out["why_it_fired"]).strip()
                 recommended_action = str(llm_out["recommended_action"]).strip()
                 provider_used = llm_provider
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    "LLM synthesis via %s failed (%s); falling back to deterministic_fallback",
+                    llm_provider,
+                    exc,
+                )
                 provider_used = "deterministic_fallback"
+                fallback_reason = (
+                    f"{llm_provider} synthesis failed ({exc.__class__.__name__}); "
+                    "used deterministic_fallback."
+                )
 
         inv_id = f"inv-{uuid4().hex[:8]}"
         response = InvestigateResponse(
@@ -627,6 +710,7 @@ class AgentService:
             mock_block_rule=mock_block_rule,
             tool_trace=tool_trace,
             status="pending_approval",
+            fallback_reason=fallback_reason,
         )
 
         with self._lock:

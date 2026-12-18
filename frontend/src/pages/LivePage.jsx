@@ -78,6 +78,7 @@ export default function LivePage() {
   const [errorMsg, setErrorMsg] = useState('');
 
   const prevTotalsRef = useRef({ flows: 0, alerts: 0 });
+  const prevSourceRef = useRef(null);
   const lineSeqRef = useRef(0);
   const seenFlowIdsRef = useRef(new Set());
 
@@ -118,6 +119,7 @@ export default function LivePage() {
       ]);
 
       setLiveStatus(statusRes);
+      prevSourceRef.current = statusRes?.source || null;
       if (statusRes?.source === 'live_vm') {
         setSelectedTab('live_vm');
       } else if (statusRes?.source === 'simulated_live') {
@@ -164,6 +166,19 @@ export default function LivePage() {
         }
 
         const isVm = envelope.source === 'live_vm';
+        if (
+          prevSourceRef.current !== null &&
+          prevSourceRef.current !== envelope.source
+        ) {
+          seenFlowIdsRef.current.clear();
+          setAlerts([]);
+          setTerminalLines([]);
+          setIncidents([]);
+          setTimeline([]);
+          prevTotalsRef.current = { flows: 0, alerts: 0 };
+        }
+        prevSourceRef.current = envelope.source;
+
         const progressState = envelope.progress?.state;
         const metaRunning = envelope.meta?.running;
         const inferredRunning =
@@ -252,14 +267,14 @@ export default function LivePage() {
         payload.dataset_id = 'real_benign_holdout_flows.csv';
       }
 
+      const statusRes = await startSimulatedLive(payload);
       seenFlowIdsRef.current.clear();
       setAlerts([]);
       setTerminalLines([]);
       setIncidents([]);
       setTimeline([]);
       prevTotalsRef.current = { flows: 0, alerts: 0 };
-
-      const statusRes = await startSimulatedLive(payload);
+      prevSourceRef.current = statusRes?.source || 'simulated_live';
       setLiveStatus(statusRes);
     } catch (err) {
       setErrorMsg(err?.message || 'Failed to start simulated-live stream.');

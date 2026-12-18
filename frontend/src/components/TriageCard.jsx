@@ -404,7 +404,14 @@ export default function TriageCard({
 
   const isFallback =
     !investigation.provider_used || investigation.provider_used === 'deterministic_fallback';
-  const isUnknownLabel = String(investigation.label || '').toLowerCase() === 'unknown';
+  const normalizedLabel = String(investigation.label || '').toLowerCase();
+  const isUnknownLabel = normalizedLabel === 'unknown';
+  const isBenignLabel = normalizedLabel === 'normal';
+  const noBlockRuleRecommended =
+    !investigation.mock_block_rule ||
+    investigation.mock_block_rule.includes('NO BLOCK RULE RECOMMENDED') ||
+    isUnknownLabel ||
+    isBenignLabel;
   const isDecided =
     investigation.status === 'approved' || investigation.status === 'dismissed';
   const toolTrace = Array.isArray(investigation.tool_trace) ? investigation.tool_trace : [];
@@ -476,7 +483,9 @@ export default function TriageCard({
               </span>
             )}
             <span className="text-[10px] text-slate-500">
-              {isFallback
+              {investigation.fallback_reason
+                ? investigation.fallback_reason
+                : isFallback
                 ? 'No LLM API key active — grounded rule/feature engine'
                 : 'LLM synthesis verified with deterministic severity check'}
             </span>
@@ -486,6 +495,12 @@ export default function TriageCard({
 
       {/* Main Content */}
       <div className="space-y-4 p-5">
+        {investigation.fallback_reason && (
+          <div className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <span>{investigation.fallback_reason}</span>
+          </div>
+        )}
         {/* Summary, Why It Fired, Recommended Action */}
         <div className="grid grid-cols-1 gap-3">
           <div className="soc-subpanel p-3.5">
@@ -753,8 +768,13 @@ export default function TriageCard({
               <div className="flex flex-wrap items-center gap-2.5 pt-1">
                 <button
                   type="button"
-                  disabled={submittingDecision}
+                  disabled={submittingDecision || noBlockRuleRecommended}
                   onClick={() => handleDecisionClick('approve')}
+                  title={
+                    noBlockRuleRecommended
+                      ? 'No block rule was recommended — dismiss instead of approving.'
+                      : 'Approve and log mock firewall rule (executed: false)'
+                  }
                   className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <CheckCircle2 className="h-4 w-4 text-emerald-400" />
@@ -771,6 +791,11 @@ export default function TriageCard({
                   <span>Dismiss</span>
                 </button>
               </div>
+              {noBlockRuleRecommended && (
+                <p className="text-[11px] text-amber-300/90">
+                  Approval disabled: no actionable firewall block rule recommended ({isBenignLabel ? 'benign/normal traffic observed' : 'insufficient evidence'}). Use Dismiss instead.
+                </p>
+              )}
             </div>
           ) : (
             <div className="mt-3 rounded-lg border border-slate-800 bg-[#0d1322] px-3.5 py-2.5 text-xs text-slate-300">

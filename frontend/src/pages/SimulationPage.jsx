@@ -64,7 +64,7 @@ const FALLBACK_DATASETS = [
   {
     dataset_id: 'real_benign_train_flows.csv',
     title: 'Real Internet Benign Train (real_benign_train_flows.csv)',
-    rows: 4000,
+    rows: 4972,
     rounds: [],
     splits: [],
     has_timestamps: false,
@@ -123,6 +123,27 @@ export default function SimulationPage() {
     [datasets, datasetId]
   );
 
+  const applyLoadedAlerts = useCallback((loadedAlerts) => {
+    if (!Array.isArray(loadedAlerts) || loadedAlerts.length === 0) return;
+    seenFlowIdsRef.current = new Set(loadedAlerts.map((a) => a.flow_id).filter(Boolean));
+    setAlerts(loadedAlerts);
+    setTerminalLines(
+      [...loadedAlerts]
+        .reverse()
+        .filter((a) => a.terminal_line)
+        .map((a) => {
+          lineSeqRef.current += 1;
+          return { id: `siminit-${lineSeqRef.current}`, text: a.terminal_line };
+        })
+    );
+    const counts = Object.fromEntries(ATTACK_CLASSES.map((c) => [c, 0]));
+    loadedAlerts.forEach((item) => {
+      const lbl = item?.alert?.label;
+      if (lbl && counts[lbl] !== undefined) counts[lbl] += 1;
+    });
+    setClassCounts(counts);
+  }, []);
+
   useEffect(() => {
     let active = true;
     (async () => {
@@ -143,25 +164,7 @@ export default function SimulationPage() {
           if (statusRes.mode) setMode(statusRes.mode);
         }
         const loadedAlerts = Array.isArray(alertsRes?.alerts) ? alertsRes.alerts : [];
-        if (loadedAlerts.length > 0) {
-          seenFlowIdsRef.current = new Set(loadedAlerts.map((a) => a.flow_id).filter(Boolean));
-          setAlerts(loadedAlerts);
-          setTerminalLines(
-            [...loadedAlerts]
-              .reverse()
-              .filter((a) => a.terminal_line)
-              .map((a) => {
-                lineSeqRef.current += 1;
-                return { id: `siminit-${lineSeqRef.current}`, text: a.terminal_line };
-              })
-          );
-          const counts = Object.fromEntries(ATTACK_CLASSES.map((c) => [c, 0]));
-          loadedAlerts.forEach((item) => {
-            const lbl = item?.alert?.label;
-            if (lbl && counts[lbl] !== undefined) counts[lbl] += 1;
-          });
-          setClassCounts(counts);
-        }
+        applyLoadedAlerts(loadedAlerts);
       } catch (err) {
         if (active) {
           setErrorMsg(err?.message || 'Unable to load simulation datasets/status.');
@@ -171,7 +174,7 @@ export default function SimulationPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [applyLoadedAlerts]);
 
   const handleDatasetChange = (nextId) => {
     setDatasetId(nextId);
@@ -300,6 +303,20 @@ export default function SimulationPage() {
       const res = await stopSimulation();
       setSimStatus(res);
     } catch (err) {
+      if (err?.status === 409) {
+        try {
+          const [statusRes, alertsRes] = await Promise.all([
+            getSimulationStatus(),
+            getSimulationAlerts(MAX_SIM_ALERTS),
+          ]);
+          if (statusRes) setSimStatus(statusRes);
+          applyLoadedAlerts(alertsRes?.alerts);
+          setErrorMsg('');
+          return;
+        } catch {
+          // fall through to original error
+        }
+      }
       setErrorMsg(err?.message || 'Failed to stop simulation.');
     } finally {
       setBusy(false);
@@ -321,6 +338,22 @@ export default function SimulationPage() {
   const isPaused = state === 'paused';
   const canStart = !isRunning && !isPaused;
 
+  const stats = simStatus.stats || {};
+  const progress = simStatus.progress || {};
+  const totalFlows = Number(stats.total_flows || 0);
+  const totalAlerts = Number(stats.total_alerts || 0);
+  const normalFlows = Number(stats.normal_flows || 0);
+  const avgPredictMs = Number(stats.avg_predict_ms || 0);
+
+  useEffect(() => {
+    if (state !== 'completed' && state !== 'stopped') return;
+    if (totalAlerts > alerts.length && alerts.length < MAX_SIM_ALERTS) {
+      getSimulationAlerts(MAX_SIM_ALERTS)
+        .then((res) => applyLoadedAlerts(res?.alerts))
+        .catch(() => {});
+    }
+  }, [state, totalAlerts, alerts.length, applyLoadedAlerts]);
+
   useEffect(() => {
     if (!isRunning) return;
     const timer = setInterval(async () => {
@@ -335,13 +368,6 @@ export default function SimulationPage() {
     }, 1500);
     return () => clearInterval(timer);
   }, [isRunning]);
-
-  const stats = simStatus.stats || {};
-  const progress = simStatus.progress || {};
-  const totalFlows = Number(stats.total_flows || 0);
-  const totalAlerts = Number(stats.total_alerts || 0);
-  const normalFlows = Number(stats.normal_flows || 0);
-  const avgPredictMs = Number(stats.avg_predict_ms || 0);
 
   const ruleOverrideCount = useMemo(
     () => alerts.filter((item) => item?.rule_fired === true).length,
@@ -756,7 +782,9 @@ export default function SimulationPage() {
             </p>
           </div>
           <span className="font-mono text-xs tabular-nums text-slate-300">
-            Total alerts: {alerts.length}
+            {totalAlerts > alerts.length
+              ? `Buffered: ${alerts.length} / ${totalAlerts} total`
+              : `Total alerts: ${totalAlerts || alerts.length}`}
           </span>
         </div>
 

@@ -217,7 +217,7 @@ def get_sample_flow_context(flow_id: str) -> Optional[dict[str, Any]]:
     return dict(ctx) if ctx is not None else None
 
 
-def get_incident(attacker_ip: str) -> dict[str, Any]:
+def get_incident(attacker_ip: str, source: Optional[str] = None) -> dict[str, Any]:
     """Tool 1: Query runtime_state incident summary for attacker_ip, falling back to all_flows_v4.csv."""
     ip = (attacker_ip or "").strip()
     if not ip:
@@ -232,7 +232,7 @@ def get_incident(attacker_ip: str) -> dict[str, Any]:
             "note": "insufficient data: attacker_ip was not provided",
         }
 
-    runtime_inc = runtime_state.get_incidents_for_ip(ip)
+    runtime_inc = runtime_state.get_incidents_for_ip(ip, source=source)
     if runtime_inc is not None:
         return {
             **runtime_inc,
@@ -298,6 +298,7 @@ def query_flows(
     label: Optional[str] = None,
     dst_port: Optional[int] = None,
     limit: int = 10,
+    source: Optional[str] = None,
 ) -> dict[str, Any]:
     """Tool 2: Query matching flows from runtime_state or test_unseen reference dataset."""
     ip = (src_ip or "").strip()
@@ -314,7 +315,7 @@ def query_flows(
             "note": "insufficient data: src_ip was not provided",
         }
 
-    runtime_matches = runtime_state.query_flows_by_ip(ip, limit=500)
+    runtime_matches = runtime_state.query_flows_by_ip(ip, limit=500, source=source)
     if runtime_matches:
         filtered: list[dict[str, Any]] = []
         for ctx in runtime_matches:
@@ -368,6 +369,23 @@ def query_flows(
         sub = df[df["src_ip"] == ip]
         if label_norm:
             sub = sub[sub["label"].astype(str).str.lower() == label_norm]
+        elif not sub.empty:
+            atk_sub = sub[sub["label"].astype(str).str.lower() != detect_core.NORMAL]
+            if atk_sub.empty:
+                normal_ports = sorted({int(p) for p in sub["dst_port"].dropna().unique()[:15]})
+                return {
+                    "matched": 0,
+                    "returned": 0,
+                    "data_source": "dataset_reference",
+                    "normal_flows_observed": int(len(sub)),
+                    "sample_ports": normal_ports,
+                    "flows": [],
+                    "note": (
+                        f"No attack flows matched for {ip} in reference dataset "
+                        f"({len(sub)} normal/benign baseline flows observed)."
+                    ),
+                }
+            sub = atk_sub
         if dst_port is not None:
             sub = sub[sub["dst_port"] == int(dst_port)]
 
@@ -574,7 +592,16 @@ def explain_flow(
             "note": "insufficient feature data",
         }
 
-    rule_fired, rule_lbl, rule_reason = _evaluate_behaviour_rules(merged_features, thresholds)
+    raw_rule_fired, raw_rule_lbl, raw_rule_reason = _evaluate_behaviour_rules(merged_features, thresholds)
+    if (ctx or {}).get("mode") == "ml_only":
+        rule_fired = False
+        rule_lbl = "not_applied_ml_only"
+        rule_reason = (
+            "ML-only mode active (behavioural rule overrides disabled for this run). "
+            f"Theoretical rule evaluation: {raw_rule_reason}"
+        )
+    else:
+        rule_fired, rule_lbl, rule_reason = raw_rule_fired, raw_rule_lbl, raw_rule_reason
 
     scored_features: list[tuple[float, dict[str, Any]]] = []
     inspected_count = 0
@@ -647,6 +674,7 @@ def explain_flow(
         "rule_label": rule_lbl,
         "rule_reason": rule_reason,
         "ml_label": ml_label,
+        "mode": (ctx or {}).get("mode"),
         "confidence": confidence,
         "top_features": top_features,
         "normal_baseline_sources": [

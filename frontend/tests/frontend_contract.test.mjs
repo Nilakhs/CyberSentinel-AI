@@ -83,3 +83,13 @@ test('LivePage VM stream tab renders independently of prior simulated_live state
     'VM stream banner must remain accessible even after a simulated_live run'
   );
 });
+
+test('SimulationPage and TriageCard guardrails handle verified QA regressions', () => {
+  const simPage = fs.readFileSync(path.join(SRC_DIR, 'pages/SimulationPage.jsx'), 'utf8');
+  assert.match(simPage, /rows:\s*4972/);
+  assert.match(simPage, /err\?\.status === 409/);
+
+  const triageCard = fs.readFileSync(path.join(SRC_DIR, 'components/TriageCard.jsx'), 'utf8');
+  assert.match(triageCard, /noBlockRuleRecommended/);
+  assert.match(triageCard, /disabled=\{submittingDecision \|\| noBlockRuleRecommended\}/);
+});
