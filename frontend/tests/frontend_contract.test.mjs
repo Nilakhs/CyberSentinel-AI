@@ -56,6 +56,8 @@ test('all 4 primary pages and required components exist and have default exports
     'components/HonestLimitsPanel.jsx',
     'components/TriageCard.jsx',
     'components/AuditLogTable.jsx',
+    'components/SocBackground.jsx',
+    'components/DemoGuideDrawer.jsx',
   ];
   for (const rel of requiredFiles) {
     const full = path.join(SRC_DIR, rel);
@@ -80,4 +82,14 @@ test('LivePage VM stream tab renders independently of prior simulated_live state
     !livePage.includes("selectedTab === 'simulated_live' || liveStatus.source === 'simulated_live'"),
     'VM stream banner must remain accessible even after a simulated_live run'
   );
+});
+
+test('SimulationPage and TriageCard guardrails handle verified QA regressions', () => {
+  const simPage = fs.readFileSync(path.join(SRC_DIR, 'pages/SimulationPage.jsx'), 'utf8');
+  assert.match(simPage, /rows:\s*4972/);
+  assert.match(simPage, /err\?\.status === 409/);
+
+  const triageCard = fs.readFileSync(path.join(SRC_DIR, 'components/TriageCard.jsx'), 'utf8');
+  assert.match(triageCard, /noBlockRuleRecommended/);
+  assert.match(triageCard, /disabled=\{submittingDecision \|\| noBlockRuleRecommended\}/);
 });

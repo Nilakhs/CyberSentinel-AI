@@ -224,6 +224,27 @@ export default function AnalyticsPage() {
         </div>
       )}
 
+      {/* Quick Section Jump Bar */}
+      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+        <span className="mr-1 font-medium uppercase tracking-wider text-slate-500">Jump to:</span>
+        {[
+          { id: 'sec-dataset', label: 'Dataset & Classes' },
+          { id: 'sec-features', label: 'Features & Rules' },
+          { id: 'sec-comparison', label: 'Model Comparison' },
+          { id: 'sec-evolution', label: '5-Version Story' },
+          { id: 'sec-confusion', label: 'Confusion Matrices' },
+          { id: 'sec-limits', label: 'Honest Limits' },
+        ].map((item) => (
+          <a
+            key={item.id}
+            href={`#${item.id}`}
+            className="rounded-md border border-slate-800 bg-[#0b111e] px-2.5 py-1 text-slate-300 transition-colors hover:border-sky-500/40 hover:text-sky-200"
+          >
+            {item.label}
+          </a>
+        ))}
+      </div>
+
       {/* Headline Verified KPIs */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
         <StatCard
@@ -232,6 +253,7 @@ export default function AnalyticsPage() {
           subtitle={`ML-only: ${headline.ml_only_macro_f1 ?? 0.797} · Rules: ${headline.rules_only_macro_f1 ?? 0.412}`}
           icon={BarChart3}
           tone="info"
+          loading={loading && !summary}
         />
         <StatCard
           title="Hybrid Attack Detection"
@@ -239,6 +261,7 @@ export default function AnalyticsPage() {
           subtitle="Combined unseen rounds 9/10/12"
           icon={ShieldCheck}
           tone="normal"
+          loading={loading && !summary}
         />
         <StatCard
           title="Hybrid False-Alarm Rate"
@@ -246,6 +269,7 @@ export default function AnalyticsPage() {
           subtitle="0.10% on unseen lab normal"
           icon={Activity}
           tone="normal"
+          loading={loading && !summary}
         />
         <StatCard
           title="v5 Real-Browsing Specificity"
@@ -253,6 +277,7 @@ export default function AnalyticsPage() {
           subtitle={`Exact 0.9717 (n=${realHoldout?.total_flows?.toLocaleString() || '2,300'}) · v4 was 0.19`}
           icon={CheckCircle2}
           tone="normal"
+          loading={loading && !summary}
         />
         <StatCard
           title="v5 Lab Detection"
@@ -260,11 +285,12 @@ export default function AnalyticsPage() {
           subtitle="Exact 0.9656 on test_unseen (no regression)"
           icon={Cpu}
           tone="warning"
+          loading={loading && !summary}
         />
       </div>
 
       {/* Section 1: Dataset Composition (37,388 flows, 7 classes) */}
-      <section className="soc-panel p-5">
+      <section id="sec-dataset" className="soc-panel scroll-mt-20 p-5">
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-4">
           <div>
             <div className="flex items-center gap-2">
@@ -407,7 +433,7 @@ export default function AnalyticsPage() {
       </section>
 
       {/* Section 2: XGBoost 66 -> 22 Feature Selection, MI Scores & Hybrid Rule Thresholds */}
-      <section className="soc-panel p-5">
+      <section id="sec-features" className="soc-panel scroll-mt-20 p-5">
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-4">
           <div>
             <div className="flex items-center gap-2">
@@ -615,10 +641,12 @@ export default function AnalyticsPage() {
       </section>
 
       {/* Section 3: Model Comparison + Wilson CIs + v4->v5 + Diagnosed 1.0 Trap */}
-      <ModelComparisonChart results={results} summary={summary} />
+      <div id="sec-comparison" className="scroll-mt-20">
+        <ModelComparisonChart results={results} summary={summary} />
+      </div>
 
       {/* Section 4: 5-Version Evolution Timeline (including v1 Diagnostic Checks) */}
-      <section className="soc-panel p-5">
+      <section id="sec-evolution" className="soc-panel scroll-mt-20 p-5">
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-4">
           <div>
             <div className="flex items-center gap-2">
@@ -715,14 +743,18 @@ export default function AnalyticsPage() {
       </section>
 
       {/* Section 5: Confusion Matrices & EDA Artifacts */}
-      <ConfusionMatrixCard figuresData={confusionData} loading={loading} />
+      <div id="sec-confusion" className="scroll-mt-20">
+        <ConfusionMatrixCard figuresData={confusionData} loading={loading} />
+      </div>
 
       {/* Section 6: Honest Limitations & Reality-Gap Table */}
-      <HonestLimitsPanel
-        limitations={summary?.honest_limitations || []}
-        realityGapTable={summary?.reality_gap_table || []}
-        bottomLine={summary?.bottom_line || ''}
-      />
+      <div id="sec-limits" className="scroll-mt-20">
+        <HonestLimitsPanel
+          limitations={summary?.honest_limitations || []}
+          realityGapTable={summary?.reality_gap_table || []}
+          bottomLine={summary?.bottom_line || ''}
+        />
+      </div>
     </div>
   );
 }

@@ -52,23 +52,24 @@ class Settings:
     openai_api_key: str = ""
 
     def resolve_llm(self) -> tuple[bool, str]:
-        """Return (llm_configured, provider_name) without leaking secrets."""
+        """Return (llm_configured, provider_name) cleanly respecting live env overrides."""
+        _load_dotenv_if_present()
         key_lookup = {
-            "gemini": self.gemini_api_key,
-            "groq": self.groq_api_key,
-            "anthropic": self.anthropic_api_key,
-            "openai": self.openai_api_key,
+            "gemini": os.getenv("GEMINI_API_KEY", self.gemini_api_key).strip(),
+            "groq": os.getenv("GROQ_API_KEY", self.groq_api_key).strip(),
+            "anthropic": os.getenv("ANTHROPIC_API_KEY", self.anthropic_api_key).strip(),
+            "openai": os.getenv("OPENAI_API_KEY", self.openai_api_key).strip(),
         }
-        requested = self.llm_provider.strip().lower()
+        requested = os.getenv("CYBERSENTINEL_LLM_PROVIDER", self.llm_provider).strip().lower()
         if requested in key_lookup:
             if key_lookup[requested]:
                 return True, requested
-            return False, "fallback_deterministic"
+            return False, "deterministic_fallback"
 
         for provider in ("gemini", "groq", "anthropic", "openai"):
             if key_lookup[provider]:
                 return True, provider
-        return False, "fallback_deterministic"
+        return False, "deterministic_fallback"
 
 
 @lru_cache(maxsize=1)

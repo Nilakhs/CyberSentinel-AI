@@ -78,6 +78,7 @@ export default function LivePage() {
   const [errorMsg, setErrorMsg] = useState('');
 
   const prevTotalsRef = useRef({ flows: 0, alerts: 0 });
+  const prevSourceRef = useRef(null);
   const lineSeqRef = useRef(0);
   const seenFlowIdsRef = useRef(new Set());
 
@@ -118,6 +119,7 @@ export default function LivePage() {
       ]);
 
       setLiveStatus(statusRes);
+      prevSourceRef.current = statusRes?.source || null;
       if (statusRes?.source === 'live_vm') {
         setSelectedTab('live_vm');
       } else if (statusRes?.source === 'simulated_live') {
@@ -164,6 +166,19 @@ export default function LivePage() {
         }
 
         const isVm = envelope.source === 'live_vm';
+        if (
+          prevSourceRef.current !== null &&
+          prevSourceRef.current !== envelope.source
+        ) {
+          seenFlowIdsRef.current.clear();
+          setAlerts([]);
+          setTerminalLines([]);
+          setIncidents([]);
+          setTimeline([]);
+          prevTotalsRef.current = { flows: 0, alerts: 0 };
+        }
+        prevSourceRef.current = envelope.source;
+
         const progressState = envelope.progress?.state;
         const metaRunning = envelope.meta?.running;
         const inferredRunning =
@@ -252,14 +267,14 @@ export default function LivePage() {
         payload.dataset_id = 'real_benign_holdout_flows.csv';
       }
 
+      const statusRes = await startSimulatedLive(payload);
       seenFlowIdsRef.current.clear();
       setAlerts([]);
       setTerminalLines([]);
       setIncidents([]);
       setTimeline([]);
       prevTotalsRef.current = { flows: 0, alerts: 0 };
-
-      const statusRes = await startSimulatedLive(payload);
+      prevSourceRef.current = statusRes?.source || 'simulated_live';
       setLiveStatus(statusRes);
     } catch (err) {
       setErrorMsg(err?.message || 'Failed to start simulated-live stream.');
@@ -309,6 +324,21 @@ export default function LivePage() {
 
   const isSimRunning = liveStatus.running && liveStatus.source === 'simulated_live';
   const isVmActive = liveStatus.source === 'live_vm';
+
+  useEffect(() => {
+    if (!liveStatus.running) return;
+    const timer = setInterval(async () => {
+      try {
+        const statusRes = await getLiveStatus();
+        if (statusRes) {
+          setLiveStatus(statusRes);
+        }
+      } catch {
+        // ignore transient poll errors; WS remains primary stream
+      }
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [liveStatus.running]);
 
   return (
     <div className="space-y-5">
@@ -423,6 +453,64 @@ export default function LivePage() {
       {/* Source Controls Panel */}
       {selectedTab === 'simulated_live' ? (
         <div className="soc-panel p-4">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                Quick Presets:
+              </span>
+              {[
+                {
+                  label: 'Mixed Lab (R9)',
+                  apply: () => {
+                    setScenario('lab_attack');
+                    setRoundFilter('9');
+                    setMode('hybrid');
+                    setMaxFlows(1000);
+                  },
+                },
+                {
+                  label: 'Closed-Port SYN Flood (R10)',
+                  apply: () => {
+                    setScenario('lab_attack');
+                    setRoundFilter('10');
+                    setMode('hybrid');
+                    setMaxFlows(2300);
+                  },
+                },
+                {
+                  label: 'App & UDP Attacks (R12)',
+                  apply: () => {
+                    setScenario('lab_attack');
+                    setRoundFilter('12');
+                    setMode('hybrid');
+                    setMaxFlows(500);
+                  },
+                },
+                {
+                  label: 'Real Benign (enp0s3)',
+                  apply: () => {
+                    setScenario('real_benign');
+                    setRoundFilter('');
+                    setMode('hybrid');
+                    setMaxFlows(500);
+                  },
+                },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={preset.apply}
+                  className="rounded-md border border-slate-700/90 bg-[#101829] px-2.5 py-1 text-[11px] font-medium text-slate-300 transition-colors hover:border-sky-500/45 hover:bg-sky-500/10 hover:text-sky-200"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            <span className="font-mono text-[10px] text-slate-500">
+              Selects verified CSV subsets from cybersentinel_code/v2/data/flows/
+            </span>
+          </div>
+
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6">
             <div className="lg:col-span-2">
               <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-slate-400">
@@ -523,7 +611,7 @@ export default function LivePage() {
                 type="button"
                 onClick={handleStartSimulated}
                 disabled={busy}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-500 disabled:opacity-50"
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-3 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-sky-500 disabled:opacity-50"
               >
                 <Play className="h-3.5 w-3.5" />
                 <span>{isSimRunning ? 'Restart' : 'Start Replay'}</span>

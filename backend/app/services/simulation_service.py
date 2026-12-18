@@ -284,6 +284,8 @@ class SimulationService:
             }
             runtime_state.sim_tracker = detect_core.IncidentTracker()
             runtime_state.sim_alerts.clear()
+            runtime_state.purge_flow_contexts({"simulation"})
+            runtime_state.last_active_stream = "simulation"
 
             status = self._build_status_unlocked()
             worker = threading.Thread(
@@ -335,6 +337,7 @@ class SimulationService:
                 )
             runtime_state.sim_state = "running"
             runtime_state.sim_progress["state"] = "running"
+            runtime_state.last_active_stream = "simulation"
             self._run_gate.set()
             status = self._build_status_unlocked()
 
@@ -469,6 +472,7 @@ class SimulationService:
                     rule_fired=rule_fired,
                     ml_label=ml_label,
                     dataset=dataset_id,
+                    mode=mode,
                 )
             else:
                 st["normal_flows"] += 1

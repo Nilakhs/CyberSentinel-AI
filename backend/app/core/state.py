@@ -72,6 +72,7 @@ class RuntimeState:
             self.sim_tracker = detect_core.IncidentTracker()
             self.sim_alerts: deque[dict[str, Any]] = deque(maxlen=self.max_alerts)
             self.sim_error: Optional[str] = None
+            self.last_active_stream: Optional[str] = None
 
             self.flow_contexts: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
@@ -85,6 +86,15 @@ class RuntimeState:
         self.flow_contexts.move_to_end(flow_id)
         while len(self.flow_contexts) > self.max_flow_contexts:
             self.flow_contexts.popitem(last=False)
+
+    def purge_flow_contexts(self, sources: set[str]) -> None:
+        """Remove stored flow contexts belonging to previous sessions of the given sources."""
+        with self._lock:
+            stale_ids = [
+                fid for fid, ctx in self.flow_contexts.items() if ctx.get("source") in sources
+            ]
+            for fid in stale_ids:
+                self.flow_contexts.pop(fid, None)
 
     # ------------------------------------------------------------------
     # Live session lifecycle
@@ -109,6 +119,8 @@ class RuntimeState:
             self.live_vm_last_heartbeat = None
             self.live_tracker = detect_core.IncidentTracker()
             self.live_alerts.clear()
+            self.purge_flow_contexts({"simulated_live", "live_vm"})
+            self.last_active_stream = "live"
 
     def ensure_live_vm_session(self, interface: str) -> None:
         with self._lock:
@@ -122,16 +134,20 @@ class RuntimeState:
                 self.live_progress = None
                 self.live_tracker = detect_core.IncidentTracker()
                 self.live_alerts.clear()
+                self.purge_flow_contexts({"simulated_live", "live_vm"})
             self.live_running = True
             self.live_interface = interface
             self.live_progress = None
             self.live_vm_last_heartbeat = now_iso
+            self.last_active_stream = "live"
 
     def stop_live_session(self, final_state: str = "stopped") -> dict[str, Any]:
         with self._lock:
             self.live_running = False
             if self.live_progress is not None:
                 self.live_progress["state"] = final_state
+                if final_state == "completed" and int(self.live_progress.get("total_flows", 0)) == 0:
+                    self.live_progress["percent"] = 100.0
             return self.get_live_status_dict()
 
     def record_live_flow_step(
@@ -179,6 +195,7 @@ class RuntimeState:
                         "rule_fired": rule_fired,
                         "ml_label": ml_label,
                         "dataset": self.live_dataset,
+                        "mode": self.live_mode,
                         "interface": self.live_interface,
                         "timestamp": datetime.now(timezone.utc).isoformat(),
                     },
@@ -249,6 +266,7 @@ class RuntimeState:
                         "rule_fired": None,
                         "ml_label": alert["label"],
                         "dataset": None,
+                        "mode": self.live_mode,
                         "interface": interface,
                         "timestamp": datetime.now(timezone.utc).isoformat(),
                     },
@@ -285,6 +303,7 @@ class RuntimeState:
         rule_fired: Optional[bool] = None,
         ml_label: Optional[str] = None,
         dataset: Optional[str] = None,
+        mode: Optional[str] = None,
     ) -> dict[str, Any]:
         with self._lock:
             fid = flow_id or self.next_flow_id("sim")
@@ -311,6 +330,7 @@ class RuntimeState:
                     "rule_fired": rule_fired,
                     "ml_label": ml_label,
                     "dataset": dataset or self.sim_dataset_id,
+                    "mode": mode or self.sim_mode,
                     "interface": None,
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 },
@@ -349,9 +369,16 @@ class RuntimeState:
 
     def get_recent_alerts(self, limit: int = 100, source: Optional[str] = None) -> list[dict[str, Any]]:
         with self._lock:
-            combined = list(self.live_alerts) + list(self.sim_alerts)
             if source:
-                combined = [a for a in combined if a.get("source") == source]
+                combined = [
+                    a
+                    for a in (list(self.live_alerts) + list(self.sim_alerts))
+                    if a.get("source") == source
+                ]
+            elif self.last_active_stream == "simulation" or self.sim_state in {"running", "paused"}:
+                combined = list(self.sim_alerts) + list(self.live_alerts)
+            else:
+                combined = list(self.live_alerts) + list(self.sim_alerts)
             return combined[: max(0, limit)]
 
     def get_flow_context(self, flow_id: str) -> Optional[dict[str, Any]]:
@@ -359,26 +386,66 @@ class RuntimeState:
             ctx = self.flow_contexts.get(flow_id)
             return dict(ctx) if ctx is not None else None
 
-    def query_flows_by_ip(self, src_ip: str, limit: int = 10) -> list[dict[str, Any]]:
+    def query_flows_by_ip(
+        self,
+        src_ip: str,
+        limit: int = 10,
+        source: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
         with self._lock:
-            matched = [
-                dict(ctx)
-                for ctx in reversed(self.flow_contexts.values())
-                if ctx.get("alert", {}).get("attacker_ip") == src_ip
-                or ctx.get("ident", {}).get("src_ip") == src_ip
-            ]
+            matched: list[dict[str, Any]] = []
+            for ctx in reversed(self.flow_contexts.values()):
+                if (
+                    ctx.get("alert", {}).get("attacker_ip") != src_ip
+                    and ctx.get("ident", {}).get("src_ip") != src_ip
+                ):
+                    continue
+                if source and ctx.get("source") != source:
+                    continue
+                matched.append(dict(ctx))
+
+            if source is None and matched:
+                prefer_sim = self.last_active_stream == "simulation" or self.sim_state in {
+                    "running",
+                    "paused",
+                }
+                if prefer_sim:
+                    sim_rows = [m for m in matched if m.get("source") == "simulation"]
+                    if sim_rows:
+                        matched = sim_rows
+                elif self.last_active_stream == "live" or self.live_running:
+                    live_rows = [
+                        m for m in matched if m.get("source") in {"simulated_live", "live_vm"}
+                    ]
+                    if live_rows:
+                        matched = live_rows
+
             return matched[: max(0, limit)]
 
-    def get_incidents_for_ip(self, attacker_ip: str) -> Optional[dict[str, Any]]:
+    def get_incidents_for_ip(
+        self,
+        attacker_ip: str,
+        source: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
         with self._lock:
-            for row in self.live_tracker.summary() + self.sim_tracker.summary():
-                if row["attacker_ip"] == attacker_ip:
-                    return row
+            if source == "simulation":
+                trackers = [self.sim_tracker]
+            elif source in {"simulated_live", "live_vm"}:
+                trackers = [self.live_tracker]
+            elif self.last_active_stream == "simulation" or self.sim_state in {"running", "paused"}:
+                trackers = [self.sim_tracker, self.live_tracker]
+            else:
+                trackers = [self.live_tracker, self.sim_tracker]
+
+            for tracker in trackers:
+                for row in tracker.summary():
+                    if row["attacker_ip"] == attacker_ip:
+                        return row
             return None
 
     def get_ws_snapshot_dict(self) -> dict[str, Any]:
         with self._lock:
-            if self.live_running or self.live_source is not None:
+            def _live_snapshot() -> dict[str, Any]:
                 src = self.live_source or "simulated_live"
                 progress = None if src == "live_vm" else (
                     dict(self.live_progress) if self.live_progress is not None else _empty_progress("idle", 0)
@@ -400,7 +467,7 @@ class RuntimeState:
                     },
                 }
 
-            if self.sim_state != "idle":
+            def _sim_snapshot() -> dict[str, Any]:
                 return {
                     "type": "snapshot",
                     "source": "simulation",
@@ -415,6 +482,17 @@ class RuntimeState:
                         "mode": self.sim_mode,
                     },
                 }
+
+            if self.live_running:
+                return _live_snapshot()
+            if self.sim_state in {"running", "paused"}:
+                return _sim_snapshot()
+            if self.last_active_stream == "simulation" and self.sim_state != "idle":
+                return _sim_snapshot()
+            if self.live_source is not None:
+                return _live_snapshot()
+            if self.sim_state != "idle":
+                return _sim_snapshot()
 
             return {
                 "type": "snapshot",

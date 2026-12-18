@@ -64,7 +64,7 @@ const FALLBACK_DATASETS = [
   {
     dataset_id: 'real_benign_train_flows.csv',
     title: 'Real Internet Benign Train (real_benign_train_flows.csv)',
-    rows: 4000,
+    rows: 4972,
     rounds: [],
     splits: [],
     has_timestamps: false,
@@ -123,6 +123,27 @@ export default function SimulationPage() {
     [datasets, datasetId]
   );
 
+  const applyLoadedAlerts = useCallback((loadedAlerts) => {
+    if (!Array.isArray(loadedAlerts) || loadedAlerts.length === 0) return;
+    seenFlowIdsRef.current = new Set(loadedAlerts.map((a) => a.flow_id).filter(Boolean));
+    setAlerts(loadedAlerts);
+    setTerminalLines(
+      [...loadedAlerts]
+        .reverse()
+        .filter((a) => a.terminal_line)
+        .map((a) => {
+          lineSeqRef.current += 1;
+          return { id: `siminit-${lineSeqRef.current}`, text: a.terminal_line };
+        })
+    );
+    const counts = Object.fromEntries(ATTACK_CLASSES.map((c) => [c, 0]));
+    loadedAlerts.forEach((item) => {
+      const lbl = item?.alert?.label;
+      if (lbl && counts[lbl] !== undefined) counts[lbl] += 1;
+    });
+    setClassCounts(counts);
+  }, []);
+
   useEffect(() => {
     let active = true;
     (async () => {
@@ -143,25 +164,7 @@ export default function SimulationPage() {
           if (statusRes.mode) setMode(statusRes.mode);
         }
         const loadedAlerts = Array.isArray(alertsRes?.alerts) ? alertsRes.alerts : [];
-        if (loadedAlerts.length > 0) {
-          seenFlowIdsRef.current = new Set(loadedAlerts.map((a) => a.flow_id).filter(Boolean));
-          setAlerts(loadedAlerts);
-          setTerminalLines(
-            [...loadedAlerts]
-              .reverse()
-              .filter((a) => a.terminal_line)
-              .map((a) => {
-                lineSeqRef.current += 1;
-                return { id: `siminit-${lineSeqRef.current}`, text: a.terminal_line };
-              })
-          );
-          const counts = Object.fromEntries(ATTACK_CLASSES.map((c) => [c, 0]));
-          loadedAlerts.forEach((item) => {
-            const lbl = item?.alert?.label;
-            if (lbl && counts[lbl] !== undefined) counts[lbl] += 1;
-          });
-          setClassCounts(counts);
-        }
+        applyLoadedAlerts(loadedAlerts);
       } catch (err) {
         if (active) {
           setErrorMsg(err?.message || 'Unable to load simulation datasets/status.');
@@ -171,7 +174,7 @@ export default function SimulationPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [applyLoadedAlerts]);
 
   const handleDatasetChange = (nextId) => {
     setDatasetId(nextId);
@@ -300,6 +303,20 @@ export default function SimulationPage() {
       const res = await stopSimulation();
       setSimStatus(res);
     } catch (err) {
+      if (err?.status === 409) {
+        try {
+          const [statusRes, alertsRes] = await Promise.all([
+            getSimulationStatus(),
+            getSimulationAlerts(MAX_SIM_ALERTS),
+          ]);
+          if (statusRes) setSimStatus(statusRes);
+          applyLoadedAlerts(alertsRes?.alerts);
+          setErrorMsg('');
+          return;
+        } catch {
+          // fall through to original error
+        }
+      }
       setErrorMsg(err?.message || 'Failed to stop simulation.');
     } finally {
       setBusy(false);
@@ -327,6 +344,92 @@ export default function SimulationPage() {
   const totalAlerts = Number(stats.total_alerts || 0);
   const normalFlows = Number(stats.normal_flows || 0);
   const avgPredictMs = Number(stats.avg_predict_ms || 0);
+
+  useEffect(() => {
+    if (state !== 'completed' && state !== 'stopped') return;
+    if (totalAlerts > alerts.length && alerts.length < MAX_SIM_ALERTS) {
+      getSimulationAlerts(MAX_SIM_ALERTS)
+        .then((res) => applyLoadedAlerts(res?.alerts))
+        .catch(() => {});
+    }
+  }, [state, totalAlerts, alerts.length, applyLoadedAlerts]);
+
+  useEffect(() => {
+    if (!isRunning) return;
+    const timer = setInterval(async () => {
+      try {
+        const statusRes = await getSimulationStatus();
+        if (statusRes) {
+          setSimStatus(statusRes);
+        }
+      } catch {
+        // ignore transient poll errors; WS remains primary stream
+      }
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [isRunning]);
+
+  const ruleOverrideCount = useMemo(
+    () => alerts.filter((item) => item?.rule_fired === true).length,
+    [alerts]
+  );
+  const mlOnlyCount = Math.max(0, alerts.length - ruleOverrideCount);
+
+  const SIM_PRESETS = [
+    {
+      id: 'normal_holdout',
+      title: 'Normal Traffic (Real Holdout)',
+      subtitle: 'enp0s3 · 2,300 flows · 97.17% spec.',
+      dataset_id: 'real_benign_holdout_flows.csv',
+      split_filter: '',
+      round_filter: '',
+      max_flows: 500,
+    },
+    {
+      id: 'port_scan_mixed',
+      title: 'Port Scan & Mixed (R9)',
+      subtitle: 'test_unseen · Round 9 · scan + syn + brute',
+      dataset_id: 'all_flows_v4.csv',
+      split_filter: 'test_unseen',
+      round_filter: '9',
+      max_flows: 1000,
+    },
+    {
+      id: 'syn_flood_r10',
+      title: 'Closed-Port SYN Flood (R10)',
+      subtitle: 'ML-Only misses vs Hybrid recovers',
+      dataset_id: 'all_flows_v4.csv',
+      split_filter: 'test_unseen',
+      round_filter: '10',
+      max_flows: 2500,
+    },
+    {
+      id: 'brute_app_r12',
+      title: 'Brute Force & App-Layer (R12)',
+      subtitle: 'slowloris + udpflood + bruteforce + web',
+      dataset_id: 'all_flows_v4.csv',
+      split_filter: 'test_unseen',
+      round_filter: '12',
+      max_flows: 500,
+    },
+    {
+      id: 'mixed_unseen',
+      title: 'Full Unseen Mixed (R9/10/12)',
+      subtitle: 'test_unseen · all unseen rounds',
+      dataset_id: 'all_flows_v4.csv',
+      split_filter: 'test_unseen',
+      round_filter: '',
+      max_flows: 1000,
+    },
+  ];
+
+  const applyPreset = (preset) => {
+    if (!canStart) return;
+    setDatasetId(preset.dataset_id);
+    setSplitFilter(preset.split_filter);
+    setRoundFilter(preset.round_filter);
+    setMaxFlows(preset.max_flows);
+  };
 
   return (
     <div className="space-y-5">
@@ -359,6 +462,48 @@ export default function SimulationPage() {
           {errorMsg}
         </div>
       )}
+
+      {/* Real Dataset Scenario Presets */}
+      <div className="soc-panel p-4">
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+              Verified Dataset Scenario Presets
+            </span>
+            <span className="rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+              real CSV subsets
+            </span>
+          </div>
+          <span className="text-[11px] text-slate-500">
+            Click a preset to configure dataset &amp; filters (no simulated data is fabricated)
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+          {SIM_PRESETS.map((preset) => {
+            const isSelected =
+              datasetId === preset.dataset_id &&
+              splitFilter === preset.split_filter &&
+              String(roundFilter) === String(preset.round_filter);
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                disabled={!canStart}
+                onClick={() => applyPreset(preset)}
+                className={`rounded-lg border px-3 py-2 text-left transition-all disabled:cursor-not-allowed disabled:opacity-50 ${
+                  isSelected
+                    ? 'border-sky-500/50 bg-sky-500/10 ring-1 ring-sky-500/20'
+                    : 'border-slate-800 bg-[#101829] hover:border-slate-700 hover:bg-slate-800/50'
+                }`}
+              >
+                <div className="text-xs font-semibold text-slate-100">{preset.title}</div>
+                <div className="mt-0.5 font-mono text-[10px] text-slate-400">{preset.subtitle}</div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
       {/* Simulation Controls Panel */}
       <div className="soc-panel p-4">
@@ -526,43 +671,65 @@ export default function SimulationPage() {
           </div>
         </div>
 
-        {/* Mode Explanation & Progress Bar */}
-        <div className="mt-3 flex flex-col gap-2 border-t border-slate-800/80 pt-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <div className="flex items-center gap-1.5 text-slate-400">
-              <Info className="h-3.5 w-3.5 text-sky-400" />
-              {mode === 'hybrid' ? (
-                <span>
-                  <strong className="text-slate-200">Hybrid mode</strong> mirrors live{' '}
-                  <span className="font-mono">detect_v2.py</span> (XGBoost +{' '}
-                  <span className="font-mono">rule_label</span> override, recovering Round 10 SYN floods).
-                </span>
-              ) : (
-                <span>
-                  <strong className="text-amber-300">ML-Only mode</strong> calls{' '}
-                  <span className="font-mono">detect_core.replay(df)</span> directly without{' '}
-                  <span className="font-mono">rule_label</span> overrides.
-                </span>
-              )}
+        {/* Visual ML-Only vs Hybrid Comparison + Progress Bar */}
+        <div className="mt-4 grid grid-cols-1 gap-3 border-t border-slate-800/80 pt-3.5 lg:grid-cols-12">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:col-span-7">
+            <div
+              className={`rounded-lg border p-2.5 text-xs transition-colors ${
+                mode === 'ml_only'
+                  ? 'border-amber-500/45 bg-amber-500/10'
+                  : 'border-slate-800 bg-[#0b111e]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-amber-300">ML-Only (detect_core.replay)</span>
+                <span className="font-mono text-[10px] text-slate-400">0.797 F1</span>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                Single-flow XGBoost only. Closed-port SYN floods look identical to scan probes (0 synflood recall on R10).
+              </p>
             </div>
-            <span className="font-mono tabular-nums text-slate-300">
-              {Number(progress.processed_flows || 0).toLocaleString()} /{' '}
-              {Number(progress.total_flows || 0).toLocaleString()} flows (
-              {Number(progress.percent || 0).toFixed(1)}%)
-            </span>
+            <div
+              className={`rounded-lg border p-2.5 text-xs transition-colors ${
+                mode === 'hybrid'
+                  ? 'border-sky-500/45 bg-sky-500/10'
+                  : 'border-slate-800 bg-[#0b111e]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-sky-300">Hybrid (ML + 10s Rules)</span>
+                <span className="font-mono text-[10px] text-emerald-300">0.948 F1</span>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                Active run attributions:{' '}
+                <strong className="font-mono text-amber-300">{ruleOverrideCount} rule overrides</strong> ·{' '}
+                <strong className="font-mono text-slate-200">{mlOnlyCount} ML-only</strong> alerts.
+              </p>
+            </div>
           </div>
 
-          <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
-            <div
-              className={`h-full rounded-full transition-all duration-300 ${
-                state === 'paused'
-                  ? 'bg-amber-400'
-                  : state === 'error'
-                    ? 'bg-red-500'
-                    : 'bg-emerald-500'
-              }`}
-              style={{ width: `${Math.min(100, Number(progress.percent || 0))}%` }}
-            />
+          <div className="flex flex-col justify-center gap-2 lg:col-span-5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-medium text-slate-300">Replay Progress ({state})</span>
+              <span className="font-mono tabular-nums text-slate-200">
+                {Number(progress.processed_flows || 0).toLocaleString()} /{' '}
+                {Number(progress.total_flows || 0).toLocaleString()} flows (
+                {Number(progress.percent || 0).toFixed(1)}%)
+              </span>
+            </div>
+
+            <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800/90 p-[1px]">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  state === 'paused'
+                    ? 'bg-amber-400'
+                    : state === 'error'
+                      ? 'bg-red-500'
+                      : 'bg-gradient-to-r from-sky-500 to-emerald-400'
+                }`}
+                style={{ width: `${Math.min(100, Number(progress.percent || 0))}%` }}
+              />
+            </div>
           </div>
         </div>
       </div>
@@ -615,7 +782,9 @@ export default function SimulationPage() {
             </p>
           </div>
           <span className="font-mono text-xs tabular-nums text-slate-300">
-            Total alerts: {alerts.length}
+            {totalAlerts > alerts.length
+              ? `Buffered: ${alerts.length} / ${totalAlerts} total`
+              : `Total alerts: ${totalAlerts || alerts.length}`}
           </span>
         </div>
 

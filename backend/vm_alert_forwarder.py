@@ -126,6 +126,26 @@ def _flush_batch(
     return False
 
 
+_MAX_BATCH_SIZE = 1000
+_MAX_PENDING_BUFFER = 10000
+
+
+def _try_flush_pending(
+    pending: list[dict[str, Any]],
+    bridge_url: str,
+    interface: str,
+) -> bool:
+    """Flush buffered alerts in <=1000-item chunks, preserving unsent alerts on failure."""
+    while pending:
+        chunk = pending[:_MAX_BATCH_SIZE]
+        if not _flush_batch(chunk, bridge_url, interface):
+            if len(pending) > _MAX_PENDING_BUFFER:
+                del pending[: len(pending) - _MAX_PENDING_BUFFER]
+            return False
+        del pending[: len(chunk)]
+    return True
+
+
 def run_tail_mode(
     alerts_csv: str,
     bridge_url: str,
@@ -202,14 +222,13 @@ def run_tail_mode(
 
             now = time.monotonic()
             if pending and (now - last_flush >= batch_s):
-                _flush_batch(pending, bridge_url, interface)
-                pending.clear()
+                _try_flush_pending(pending, bridge_url, interface)
                 last_flush = now
 
             time.sleep(poll_s)
     except KeyboardInterrupt:
         if pending:
-            _flush_batch(pending, bridge_url, interface)
+            _try_flush_pending(pending, bridge_url, interface)
         print("\n[forwarder] stopped.", flush=True)
 
 
@@ -237,14 +256,13 @@ def run_stdin_mode(
                 pending.append(alert)
             now = time.monotonic()
             if pending and (now - last_flush >= batch_s):
-                _flush_batch(pending, bridge_url, interface)
-                pending.clear()
+                _try_flush_pending(pending, bridge_url, interface)
                 last_flush = now
         if pending:
-            _flush_batch(pending, bridge_url, interface)
+            _try_flush_pending(pending, bridge_url, interface)
     except KeyboardInterrupt:
         if pending:
-            _flush_batch(pending, bridge_url, interface)
+            _try_flush_pending(pending, bridge_url, interface)
         print("\n[forwarder] stopped.", flush=True)
 
 

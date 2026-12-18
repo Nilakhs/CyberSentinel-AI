@@ -218,3 +218,190 @@ def test_analytics_path_traversal_and_invalid_ws_ping(qa_client):
         ws.send_text("ping")
         hb2 = ws.receive_json()
         assert hb2["type"] == "heartbeat"
+
+
+def test_bug02_live_pace_scales_with_speed_and_empty_filter_completes(qa_client):
+    from app.services.live_service import LiveStreamService
+    from app.core.state import runtime_state
+
+    assert LiveStreamService._compute_pace_seconds(None, None, False, speed=1.0, flows_per_sec=10.0) == pytest.approx(0.1)
+    assert LiveStreamService._compute_pace_seconds(None, None, False, speed=10.0, flows_per_sec=10.0) == pytest.approx(0.01)
+    assert LiveStreamService._compute_pace_seconds(None, None, False, speed=0.0, flows_per_sec=10.0) == 0.0
+
+    runtime_state.start_simulated_live_session("lab_attack", "enp0s8", "hybrid", "all_flows_v4.csv", 0)
+    done = runtime_state.stop_live_session(final_state="completed")
+    assert done["progress"]["percent"] == 100.0
+
+
+def test_bug03_benign_ip_no_block_rule_and_no_hardcoded_port_22(qa_client):
+    from app.services.agent_tools import query_flows
+    from app.core.state import runtime_state
+
+    # Dataset benign client 10.10.10.3 should never get a DROP block rule
+    q = query_flows(src_ip="10.10.10.3", limit=5)
+    assert q["matched"] == 0
+    assert q["normal_flows_observed"] > 0
+
+    inv = qa_client.post("/api/agent/investigate", json={"attacker_ip": "10.10.10.3"}).json()
+    assert inv["label"] == "normal"
+    assert inv["severity"] == "low"
+    assert "NO BLOCK RULE RECOMMENDED" in inv["mock_block_rule"]
+    assert "iptables -A INPUT" not in inv["mock_block_rule"]
+
+    # Manual IP investigation for bruteforce on port 8080 must cite port 8080, not port 22
+    runtime_state.reset_all()
+    runtime_state.record_sim_alert(
+        alert={
+            "time": "12:00:00",
+            "attacker_ip": "10.10.10.77",
+            "victim_ip": "10.10.10.2",
+            "dst_port": 8080,
+            "label": "bruteforce",
+            "confidence": 0.96,
+            "predict_ms": 0.45,
+            "delay_s": 0.0,
+        },
+        flow_id="sim-bf-8080",
+        mode="hybrid",
+    )
+    inv_bf = qa_client.post("/api/agent/investigate", json={"attacker_ip": "10.10.10.77"}).json()
+    assert "port 8080" in inv_bf["recommended_action"]
+    assert "port 22" not in inv_bf["recommended_action"]
+
+
+def test_bug04_live_sim_snapshot_and_triage_isolation(qa_client):
+    from app.core.state import runtime_state
+    from app.services.agent_tools import get_incident
+
+    # Simulate an earlier live session followed by a simulation session on same IP
+    runtime_state.reset_all()
+    runtime_state.start_simulated_live_session("lab_attack", "enp0s8", "hybrid", "all_flows_v4.csv", 1)
+    runtime_state.record_live_flow_step(
+        is_alert=True,
+        predict_ms=0.5,
+        processed_flows=1,
+        total_flows=1,
+        alert={
+            "time": "10:00:00",
+            "attacker_ip": "10.10.10.1",
+            "victim_ip": "10.10.10.2",
+            "dst_port": 22,
+            "label": "bruteforce",
+            "confidence": 0.9,
+            "predict_ms": 0.5,
+            "delay_s": 0.0,
+        },
+        flow_id="simlive-000001",
+    )
+    runtime_state.stop_live_session("completed")
+
+    # Now start simulation
+    runtime_state.sim_state = "running"
+    runtime_state.last_active_stream = "simulation"
+    runtime_state.record_sim_alert(
+        alert={
+            "time": "10:01:00",
+            "attacker_ip": "10.10.10.1",
+            "victim_ip": "10.10.10.2",
+            "dst_port": 80,
+            "label": "scan",
+            "confidence": 0.95,
+            "predict_ms": 0.6,
+            "delay_s": 0.0,
+        },
+        flow_id="sim-000001",
+        mode="hybrid",
+    )
+
+    snap = runtime_state.get_ws_snapshot_dict()
+    assert snap["source"] == "simulation"
+
+    agent_alerts = qa_client.get("/api/agent/alerts").json()["alerts"]
+    assert agent_alerts[0]["flow_id"] == "sim-000001"
+
+    sim_inc = get_incident("10.10.10.1", source="simulation")
+    assert sim_inc["attacks"] == "scan"
+    assert sim_inc["flows"] == 1
+
+    # Starting a new simulation session must purge stale flow contexts from prior simulation
+    runtime_state.purge_flow_contexts({"simulation"})
+    assert runtime_state.get_flow_context("sim-000001") is None
+    assert runtime_state.get_flow_context("simlive-000001") is not None
+
+
+def test_bug07_bug08_ml_only_explanation_and_health_provider_consistency(qa_client, monkeypatch):
+    from unittest.mock import AsyncMock, patch
+    from app.core.state import runtime_state
+    from app.core.v2_bridge import get_model_bundle
+
+    for var in ("CYBERSENTINEL_LLM_PROVIDER", "GEMINI_API_KEY", "GROQ_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+
+    health = qa_client.get("/api/health").json()
+    agent_status = qa_client.get("/api/agent/status").json()
+    assert health["llm_provider"] == agent_status["provider"] == "deterministic_fallback"
+
+    # Flow from ml_only simulation even with high window counts must not claim rule_fired=True
+    _, feat_order, _ = get_model_bundle()
+    feats = {f: 0.0 for f in feat_order}
+    feats["win_dst_ports_10s"] = 60.0
+    feats["win_half_open_10s"] = 250.0
+    runtime_state.reset_all()
+    runtime_state.record_sim_alert(
+        alert={
+            "time": "11:00:00",
+            "attacker_ip": "10.10.10.1",
+            "victim_ip": "10.10.10.2",
+            "dst_port": 80,
+            "label": "scan",
+            "confidence": 0.91,
+            "predict_ms": 0.5,
+            "delay_s": 0.0,
+        },
+        flow_id="sim-mlonly-1",
+        flow_features=feats,
+        rule_fired=False,
+        ml_label="scan",
+        mode="ml_only",
+    )
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-fake")
+    monkeypatch.setenv("CYBERSENTINEL_LLM_PROVIDER", "openai")
+    with patch("app.services.agent_service.httpx.AsyncClient.post", new=AsyncMock(side_effect=RuntimeError("boom"))):
+        inv = qa_client.post(
+            "/api/agent/investigate",
+            json={"flow_id": "sim-mlonly-1", "attacker_ip": "10.10.10.1"},
+        ).json()
+
+    assert inv["provider_used"] == "deterministic_fallback"
+    assert inv["fallback_reason"] is not None
+    explain_out = next(t["output"] for t in inv["tool_trace"] if t["tool"] == "explain_flow")
+    assert explain_out["rule_fired"] is False
+    assert explain_out["rule_label"] == "not_applied_ml_only"
+
+
+def test_bug09_vm_forwarder_preserves_pending_on_failure():
+    import vm_alert_forwarder
+    from unittest.mock import patch
+
+    pending = [
+        {
+            "time": "14:00:00",
+            "attacker_ip": "10.10.10.1",
+            "victim_ip": "10.10.10.2",
+            "dst_port": 22,
+            "label": "scan",
+            "confidence": 0.99,
+            "predict_ms": 0.5,
+            "delay_s": 0.0,
+        }
+    ]
+    with patch.object(vm_alert_forwarder, "_flush_batch", return_value=False):
+        ok = vm_alert_forwarder._try_flush_pending(pending, "http://127.0.0.1:8000", "enp0s8")
+        assert ok is False
+        assert len(pending) == 1
+
+    with patch.object(vm_alert_forwarder, "_flush_batch", return_value=True):
+        ok = vm_alert_forwarder._try_flush_pending(pending, "http://127.0.0.1:8000", "enp0s8")
+        assert ok is True
+        assert len(pending) == 0
